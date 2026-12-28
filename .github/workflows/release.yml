@@ -8,68 +8,95 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
-    name: Build ${{ matrix.platform }}
+    name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            platform: linux-x86_64
-          - os: macos-15
-            platform: macos-arm64
-          - os: windows-latest
-            platform: windows-x86_64
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
       - name: Install Rust
-        run: rustup default stable
+        run: |
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Install musl dependencies
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC=musl-gcc" >> "$GITHUB_ENV"
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Build release
-        run: cargo build --release --locked
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Package Linux and macOS
-        if: runner.os != 'Windows'
+      - name: Package Linux
+        if: runner.os == 'Linux'
         run: |
-          tar -czf colorhash-${{ matrix.platform }}.tar.gz \
-            -C target/release colorhash \
-            -C ../.. README.md completions
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/colorhash dist/
+          cp README.md dist/
+          cp -r completions dist/
+
+          tar -czf colorhash-${{ matrix.target }}.tar.gz \
+            -C dist .
 
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Compress-Archive `
-            -Path target/release/colorhash.exe,README.md,completions `
-            -DestinationPath colorhash-${{ matrix.platform }}.zip
+            -Path target/${{ matrix.target }}/release/colorhash.exe,README.md,completions `
+            -DestinationPath colorhash-${{ matrix.target }}.zip
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: colorhash-${{ matrix.platform }}
+          name: colorhash-${{ matrix.target }}
           path: |
             colorhash-*.tar.gz
             colorhash-*.zip
           if-no-files-found: error
+          retention-days: 1
 
   release:
     name: Publish GitHub Release
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     permissions:
       contents: write
 
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
